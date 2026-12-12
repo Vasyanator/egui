@@ -33,6 +33,12 @@ integration follows that model; desktop code paths are unchanged.
 - **`Suspended` is about the main Activity**: `on_suspend` drops window + surface only for
   viewports on the main window; secondary windows keep theirs. The context is made not current
   before the surfaces are dropped.
+- **No root-window handle survives `Suspended`**: the forked winit makes a new window the MAIN
+  window only while no handle to the old main window is alive, so the integration's own clone
+  (`Frame::winit_window`, `EpiIntegration::set_root_window`) is cleared on suspend and set from
+  the re-created root window on resume (`sync_root_window_to_integration`). A clone kept past
+  suspend (by eframe or the app) re-creates the root as an invisible secondary window: black
+  screen after Home and return.
 - **Exit**: `save_and_destroy` tolerates a missing root window (a run that ends while suspended)
   and, on Android, makes the context not current and drops every surface before the run state is
   dropped, so the next `run_native` can create a surface on the same `ANativeWindow`.
@@ -77,4 +83,6 @@ every window. The fork feeds the forked winit's per-window insets into egui's ex
   `else if cfg!(target_os = "android")` branch after `is_rect_visible`, `set_ime_output`).
 - Android safe area: `crates/egui-winit/src/lib.rs` (`set_android_safe_area`),
   `crates/egui-winit/src/safe_area.rs`, `crates/egui/src/context.rs` (`run_ui_dyn`, `begin_pass`).
-- The wgpu integration has none of this (ManhwaStudio uses glow).
+- The wgpu integration has none of this (ManhwaStudio uses glow); in particular its Android
+  `drop_window` / `recreate_window` leave the integration's root-window clone alive across a
+  suspend, so with the multi-window winit fork it would hit the same black screen.

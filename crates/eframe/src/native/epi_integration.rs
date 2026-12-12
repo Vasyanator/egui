@@ -235,6 +235,27 @@ impl EpiIntegration {
         }
     }
 
+    /// Android (`ManhwaStudio` fork): replaces the root window that [`epi::Frame`] hands out
+    /// (`winit_window`, window and display handles) with `window`; `None` clears it and makes the
+    /// raw handles `HandleError::Unavailable`.
+    ///
+    /// The integration's clone is a live handle to winit's main window. The forked winit decides
+    /// "main or secondary window" in `Window::new` by counting such live handles, so a clone kept
+    /// across `Suspended` turns the root window re-created on `Resumed` into an invisible
+    /// secondary window (black screen). The glow integration calls this on both events.
+    #[cfg(target_os = "android")]
+    pub fn set_root_window(&mut self, window: Option<&Arc<winit::window::Window>>) {
+        use raw_window_handle::HandleError;
+
+        self.frame.window = window.cloned();
+        self.frame.raw_display_handle = window.map_or(Err(HandleError::Unavailable), |window| {
+            window.display_handle().map(|h| h.as_raw())
+        });
+        self.frame.raw_window_handle = window.map_or(Err(HandleError::Unavailable), |window| {
+            window.window_handle().map(|h| h.as_raw())
+        });
+    }
+
     /// If `true`, it is time to close the native window.
     pub fn should_close(&self) -> bool {
         self.close

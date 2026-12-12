@@ -490,6 +490,10 @@ impl WinitApp for GlowWinitApp<'_> {
                 .glutin
                 .borrow_mut()
                 .initialize_all_windows(event_loop);
+            // `ManhwaStudio` fork: `suspended` cleared the integration's root window; hand the
+            // re-created one back to `Frame::winit_window`.
+            #[cfg(target_os = "android")]
+            running.sync_root_window_to_integration();
             running
         } else {
             // First resume event. Create our root window etc.
@@ -501,7 +505,14 @@ impl WinitApp for GlowWinitApp<'_> {
 
     fn suspended(&mut self, _: &ActiveEventLoop) -> crate::Result<EventResult> {
         if let Some(running) = &mut self.running {
-            running.glutin.borrow_mut().on_suspend()?;
+            let suspend_result = running.glutin.borrow_mut().on_suspend();
+            // `ManhwaStudio` fork: the integration's clone of the root window must follow the
+            // viewport's, or winit still counts a live main window and re-creates the root as a
+            // secondary window on `Resumed`. Synced before `?`, so the clone mirrors the viewport
+            // whatever `on_suspend` managed to drop.
+            #[cfg(target_os = "android")]
+            running.sync_root_window_to_integration();
+            suspend_result?;
         }
         Ok(EventResult::Save)
     }
@@ -1030,6 +1041,21 @@ impl GlowWinitRunning<'_> {
         } else {
             EventResult::Wait
         }
+    }
+
+    /// Android: makes the integration's root window (`Frame::winit_window`) mirror the ROOT
+    /// viewport's window: `None` after `on_suspend` dropped it, the new window after `Resumed`
+    /// re-created it. No other root-window handle outlives a suspend (`CreationContext`'s is
+    /// dropped after the app is created; `egui_winit::State` keeps none).
+    #[cfg(target_os = "android")]
+    fn sync_root_window_to_integration(&mut self) {
+        let root_window = self
+            .glutin
+            .borrow()
+            .viewports
+            .get(&ViewportId::ROOT)
+            .and_then(|viewport| viewport.window.clone());
+        self.integration.set_root_window(root_window.as_ref());
     }
 
     /// Android: [`Self::on_window_event`] plus the secondary-window surface lifecycle and the
