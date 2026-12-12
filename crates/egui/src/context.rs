@@ -1564,6 +1564,11 @@ impl Context {
             };
 
             let pointer_clicked_elsewhere = should_surrender_focus && !res.hovered();
+            // ManhwaStudio fork (Android): a press on a TextEdit's own touch selection handles or
+            // action bar is not "elsewhere" (`Memory::keep_focus_on_press`).
+            #[cfg(target_os = "android")]
+            let pointer_clicked_elsewhere =
+                pointer_clicked_elsewhere && memory.touch_keep_focus != Some(id);
             if pointer_clicked_elsewhere && memory.has_focus(id) {
                 memory.surrender_focus(id);
             }

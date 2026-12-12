@@ -121,6 +121,12 @@ pub struct Memory {
     /// this pass.
     #[cfg_attr(feature = "persistence", serde(skip))]
     requested_interrupt_ime: bool,
+
+    /// `ManhwaStudio` fork (Android): a focused widget that keeps its focus although this
+    /// pass's press landed outside it, see [`Self::keep_focus_on_press`].
+    #[cfg(target_os = "android")]
+    #[cfg_attr(feature = "persistence", serde(skip))]
+    pub(crate) touch_keep_focus: Option<Id>,
 }
 
 impl Default for Memory {
@@ -139,6 +145,8 @@ impl Default for Memory {
             everything_is_visible: Default::default(),
             add_fonts: Default::default(),
             requested_interrupt_ime: Default::default(),
+            #[cfg(target_os = "android")]
+            touch_keep_focus: None,
         };
         slf.interactions.entry(slf.viewport_id).or_default();
         slf.areas.entry(slf.viewport_id).or_default();
@@ -792,6 +800,10 @@ impl Memory {
         self.areas.entry(self.viewport_id).or_default();
 
         self.requested_interrupt_ime = false;
+        #[cfg(target_os = "android")]
+        {
+            self.touch_keep_focus = None;
+        }
 
         // self.interactions  is handled elsewhere
 
@@ -1045,6 +1057,15 @@ impl Memory {
         // `PlatformOutput::ime` to be set in such cases.
 
         self.has_focus(id)
+    }
+
+    /// `ManhwaStudio` fork (Android): `id` keeps keyboard focus although a press of this pass
+    /// lands outside its response (on its own touch selection handles or action bar, which are
+    /// separate widgets on a foreground layer). Must be called before `id`'s response is
+    /// created; valid for the current pass only.
+    #[cfg(target_os = "android")]
+    pub(crate) fn keep_focus_on_press(&mut self, id: Id) {
+        self.touch_keep_focus = Some(id);
     }
 
     /// Interrupt the current IME composition, if any.

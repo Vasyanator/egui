@@ -105,7 +105,9 @@ impl TextCursorState {
     }
 }
 
-fn select_word_at(text: &str, ccursor: CCursor) -> CCursorRange {
+/// The word around `ccursor`, limited to its line: what a double click (or, on Android, a long
+/// press of a finger) selects.
+pub(crate) fn select_word_at(text: &str, ccursor: CCursor) -> CCursorRange {
     if text.is_empty() {
         return CCursorRange::one(ccursor);
     }

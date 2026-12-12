@@ -92,6 +92,7 @@ pub struct TextEdit<'t> {
     char_limit: usize,
     return_key: Option<KeyboardShortcut>,
     background_color: Option<Color32>,
+    touch_select_when_unfocused: bool,
 }
 
 impl WidgetWithState for TextEdit<'_> {
@@ -152,6 +153,7 @@ impl<'t> TextEdit<'t> {
             char_limit: usize::MAX,
             return_key: Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter)),
             background_color: None,
+            touch_select_when_unfocused: true,
         }
     }
 
@@ -423,6 +425,20 @@ impl<'t> TextEdit<'t> {
         self.return_key = return_key.into();
         self
     }
+
+    /// `ManhwaStudio` fork: whether a finger's long press on this field selects the word under
+    /// it while the field is NOT focused. Default `true`.
+    ///
+    /// With `false`, a long press on the unfocused field does nothing in the [`TextEdit`]: egui's
+    /// own long touch reaches the caller ([`Response::long_touched`]), e.g. to open a context
+    /// menu. On the focused field a long press always selects. A tap still focuses the field.
+    ///
+    /// Touch text selection exists only on Android; elsewhere this setting has no effect.
+    #[inline]
+    pub fn touch_select_when_unfocused(mut self, select: bool) -> Self {
+        self.touch_select_when_unfocused = select;
+        self
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -475,6 +491,10 @@ impl TextEdit<'_> {
             char_limit,
             return_key,
             background_color,
+            #[cfg(target_os = "android")]
+            touch_select_when_unfocused,
+            #[cfg(not(target_os = "android"))]
+            touch_select_when_unfocused: _,
         } = self;
 
         let text_color = text_color
@@ -535,8 +555,14 @@ impl TextEdit<'_> {
         // dragging select text, or scroll the enclosing [`ScrollArea`] (if any)?
         // Since currently copying selected text in not supported on `eframe` web,
         // we prioritize touch-scrolling:
+        #[cfg(not(target_os = "android"))]
         let allow_drag_to_select =
             ui.input(|i| !i.has_touch_screen()) || ui.memory(|mem| mem.has_focus(id));
+        // ManhwaStudio fork (Android): a finger never drag-selects (it scrolls; selection starts
+        // with a long press, `text_selection::touch`), a mouse or stylus always does. The sense
+        // is decided before the press arrives, so it follows the latest pointer source.
+        #[cfg(target_os = "android")]
+        let allow_drag_to_select = !ui.input(|i| i.pointer.last_source_is_touch());
 
         let sense = if interactive {
             if allow_drag_to_select {
@@ -547,6 +573,11 @@ impl TextEdit<'_> {
         } else {
             Sense::hover()
         };
+
+        // ManhwaStudio fork (Android): a press on this field's touch selection handles or bar
+        // must not take its focus; decided before the response below is created.
+        #[cfg(target_os = "android")]
+        text_selection::touch::driver::keep_focus_for_overlay_press(ui, id);
 
         let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
         let mut cursor_range = None;
@@ -781,7 +812,16 @@ impl TextEdit<'_> {
         let text_clip_rect = inner_rect;
         let painter = ui.painter_at(text_clip_rect.expand(1.0)); // expand to avoid clipping cursor
 
-        if interactive && let Some(pointer_pos) = response.interact_pointer_pos() {
+        // ManhwaStudio fork (Android): a finger is handled by `text_selection::touch` below.
+        #[cfg(target_os = "android")]
+        let mouse_interaction = !ui.input(|i| i.pointer.is_touch_press());
+        #[cfg(not(target_os = "android"))]
+        let mouse_interaction = true;
+
+        if interactive
+            && mouse_interaction
+            && let Some(pointer_pos) = response.interact_pointer_pos()
+        {
             if response.hovered() && text.is_mutable() {
                 ui.output_mut(|o| o.mutable_text_under_cursor = true);
             }
@@ -860,6 +900,32 @@ impl TextEdit<'_> {
             galley_pos -= vec2(offset_x, 0.0);
         } else {
             state.text_offset = align_offset;
+        }
+
+        // ManhwaStudio fork (Android): finger taps, long-press selection, handles and action bar.
+        #[cfg(target_os = "android")]
+        if interactive {
+            let touch_changed = text_selection::touch::driver::run(
+                ui,
+                &mut state.cursor,
+                &mut text_selection::touch::driver::TouchField {
+                    response: &mut response.response,
+                    galley: &galley,
+                    galley_origin: galley_pos - vec2(galley.rect.left(), 0.0),
+                    visible_rect: text_clip_rect.expand(1.0).intersect(ui.clip_rect()),
+                    row_height,
+                    mutable: text_mutable,
+                    password,
+                    select_when_unfocused: touch_select_when_unfocused,
+                },
+            );
+            if touch_changed {
+                state.cursor_purpose = TextEditCursorPurpose::Selection;
+                state.last_interaction_time = ui.input(|i| i.time);
+                if ui.memory(|mem| mem.has_focus(id)) {
+                    cursor_range = state.cursor.range(&galley);
+                }
+            }
         }
 
         let selection_changed = if let (Some(cursor_range), Some(prev_cursor_range)) =

@@ -1064,6 +1064,16 @@ pub struct PointerState {
     ///
     /// This gets copied from `egui::Options` at the start of each frame for convenience.
     options: InputOptions,
+
+    /// `ManhwaStudio` fork (Android): whether the latest press came from a finger, see
+    /// [`Self::is_touch_press`].
+    #[cfg(any(test, target_os = "android"))]
+    latest_press_from_touch: bool,
+
+    /// `ManhwaStudio` fork (Android): whether the latest pointer move or press came from a
+    /// finger, see [`Self::last_source_is_touch`].
+    #[cfg(any(test, target_os = "android"))]
+    last_source_touch: bool,
 }
 
 impl Default for PointerState {
@@ -1088,6 +1098,10 @@ impl Default for PointerState {
             last_move_time: f64::NEG_INFINITY,
             pointer_events: vec![],
             options: Default::default(),
+            #[cfg(any(test, target_os = "android"))]
+            latest_press_from_touch: false,
+            #[cfg(any(test, target_os = "android"))]
+            last_source_touch: false,
         }
     }
 }
@@ -1109,7 +1123,13 @@ impl PointerState {
         }
 
         let mut clear_history_after_velocity_calculation = false;
+        // ManhwaStudio fork (Android): which pointer events of this pass a finger produced.
+        #[cfg(any(test, target_os = "android"))]
+        let mut source_tracker =
+            crate::text_selection::touch::rules::PointerSourceTracker::default();
         for event in &new.events {
+            #[cfg(any(test, target_os = "android"))]
+            self.note_pointer_source(source_tracker.classify(event));
             match event {
                 Event::PointerMoved(pos) => {
                     let pos = *pos;
@@ -1248,6 +1268,45 @@ impl PointerState {
         self.started_decidedly_dragging = self.is_decidedly_dragging() && !was_decidedly_dragging;
 
         self
+    }
+
+    /// `ManhwaStudio` fork (Android): records the source of one classified pointer event.
+    #[cfg(any(test, target_os = "android"))]
+    fn note_pointer_source(
+        &mut self,
+        source: Option<crate::text_selection::touch::rules::PointerSource>,
+    ) {
+        use crate::text_selection::touch::rules::PointerSource;
+        match source {
+            Some(PointerSource::Moved { from_touch }) => self.last_source_touch = from_touch,
+            Some(PointerSource::Pressed { from_touch }) => {
+                self.last_source_touch = from_touch;
+                self.latest_press_from_touch = from_touch;
+            }
+            None => {}
+        }
+    }
+
+    /// `ManhwaStudio` fork (Android only): did the latest press of the pointer come from a finger?
+    ///
+    /// egui-winit emulates the mouse for one finger; this tells that emulated press apart from a
+    /// real mouse (or a stylus routed as a mouse). The value is set at the press and kept through
+    /// the pass that releases it (so a click can be attributed), until the next press.
+    #[cfg(any(test, target_os = "android"))]
+    #[inline(always)]
+    pub fn is_touch_press(&self) -> bool {
+        self.latest_press_from_touch
+    }
+
+    /// `ManhwaStudio` fork (Android only): did the latest pointer move or press come from a finger?
+    ///
+    /// Unlike [`Self::is_touch_press`] this also turns `false` when a mouse or stylus only hovers,
+    /// so a widget can choose its [`crate::Sense`] for the NEXT press before it happens (hit
+    /// testing uses the senses of the previous pass).
+    #[cfg(any(test, target_os = "android"))]
+    #[inline(always)]
+    pub fn last_source_is_touch(&self) -> bool {
+        self.last_source_touch
     }
 
     fn wants_repaint(&self) -> bool {
@@ -1673,6 +1732,10 @@ impl PointerState {
             pointer_events,
             last_move_time,
             options: _,
+            #[cfg(any(test, target_os = "android"))]
+            latest_press_from_touch,
+            #[cfg(any(test, target_os = "android"))]
+            last_source_touch,
         } = self;
 
         ui.label(format!("latest_pos: {latest_pos:?}"));
@@ -1698,5 +1761,66 @@ impl PointerState {
         ui.label(format!("last_last_click_time: {last_last_click_time:#?}"));
         ui.label(format!("last_move_time: {last_move_time:#?}"));
         ui.label(format!("pointer_events: {pointer_events:?}"));
+        #[cfg(any(test, target_os = "android"))]
+        {
+            ui.label(format!("latest_press_from_touch: {latest_press_from_touch}"));
+            ui.label(format!("last_source_touch: {last_source_touch}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InputOptions, PointerState};
+    use crate::{Event, Modifiers, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase, pos2};
+
+    fn pass(state: PointerState, time: f64, events: Vec<Event>) -> PointerState {
+        let raw = RawInput {
+            events,
+            ..Default::default()
+        };
+        state.begin_pass(time, &raw, InputOptions::default())
+    }
+
+    fn press(pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: pos2(5.0, 5.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn touch(phase: TouchPhase) -> Event {
+        Event::Touch {
+            device_id: TouchDeviceId(0),
+            id: TouchId(0),
+            phase,
+            pos: pos2(5.0, 5.0),
+            force: None,
+        }
+    }
+
+    /// `ManhwaStudio` fork: the finger latch follows egui-winit's event order and survives the
+    /// release pass; a mouse hover clears only the "last source" half.
+    #[test]
+    fn touch_press_latch() {
+        let state = pass(
+            PointerState::default(),
+            1.0,
+            vec![touch(TouchPhase::Start), Event::PointerMoved(pos2(5.0, 5.0)), press(true)],
+        );
+        assert!(state.is_touch_press(), "finger press");
+        assert!(state.last_source_is_touch(), "finger press is the last source");
+
+        let state = pass(state, 1.1, vec![touch(TouchPhase::End), press(false), Event::PointerGone]);
+        assert!(state.is_touch_press(), "kept through the release pass");
+
+        let state = pass(state, 2.0, vec![Event::PointerMoved(pos2(50.0, 5.0))]);
+        assert!(state.is_touch_press(), "a hover is no press");
+        assert!(!state.last_source_is_touch(), "a mouse hover is the last source");
+
+        let state = pass(state, 2.1, vec![press(true)]);
+        assert!(!state.is_touch_press(), "mouse press");
     }
 }
