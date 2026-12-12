@@ -21,6 +21,8 @@ use egui::{Pos2, Rect, Theme, Vec2, ViewportBuilder, ViewportCommand, ViewportId
 pub use winit;
 
 pub mod clipboard;
+#[cfg(target_os = "android")]
+pub use clipboard::{ExternalClipboard, set_external_clipboard};
 mod dropped_file;
 mod safe_area;
 mod window_settings;
