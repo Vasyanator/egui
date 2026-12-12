@@ -1,6 +1,6 @@
 //! Pure core of touch text selection (`ManhwaStudio` fork): the finger-press classifier, the
 //! long-press timer verdict, word-granular extension, handle drags, handle and action-bar
-//! geometry and the bar's item rule.
+//! geometry, the bar's item rule and the focus latch of a press on the handles or bar.
 //!
 //! No `Context`, `Ui` or painting here, so every rule is unit-tested on the host. The module is
 //! compiled for `cfg(any(test, target_os = "android"))` and called only from Android code
@@ -293,6 +293,35 @@ pub(crate) fn bar_actions(
     .collect()
 }
 
+/// The answer of [`overlay_press_latch`] for one pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OverlayPressLatch {
+    /// The focused field keeps its focus this pass although the press is not on its response.
+    pub keep_focus: bool,
+
+    /// The latch carried into the next pass.
+    pub latched: bool,
+}
+
+/// Decides, for one pass, whether a focused field keeps its focus because the current press
+/// began on its own handles or action bar.
+///
+/// egui surrenders focus on the press pass (`SurrenderFocusOn::Presses`) or on the release pass
+/// that makes it a click (`SurrenderFocusOn::Clicks`, the default), so the latch holds for EVERY
+/// pass of such a press, the release pass included, and is dropped only after it. `latched` is
+/// the previous pass's latch; `new_press` is `Some(on_overlay)` when a press started this pass
+/// (whether its origin lies in the overlay rectangles shown last pass), `None` otherwise; `down`
+/// is whether a pointer button is still down at the end of this pass (a press and its release
+/// in one pass give `new_press.is_some() && !down`).
+pub(crate) fn overlay_press_latch(latched: bool, new_press: Option<bool>, down: bool) -> OverlayPressLatch {
+    // A new press replaces whatever the previous one decided.
+    let on_overlay = new_press.unwrap_or(latched);
+    OverlayPressLatch {
+        keep_focus: on_overlay,
+        latched: on_overlay && down,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,5 +525,51 @@ mod tests {
         // Reversed full selection, read-only text.
         assert_eq!(bar_actions(range(10, 0), whole, false, false), vec![Copy]);
         assert_eq!(bar_actions(part, whole, true, true), vec![Paste, SelectAll]);
+    }
+
+    /// Runs `overlay_press_latch` over a sequence of `(new_press, down)` passes from an
+    /// unlatched start and returns each pass's `keep_focus`.
+    fn keep_focus_per_pass(passes: &[(Option<bool>, bool)]) -> Vec<bool> {
+        let mut latched = false;
+        passes
+            .iter()
+            .map(|&(new_press, down)| {
+                let answer = overlay_press_latch(latched, new_press, down);
+                latched = answer.latched;
+                answer.keep_focus
+            })
+            .collect()
+    }
+
+    #[test]
+    fn press_on_overlay_keeps_focus_through_its_release() {
+        // Press pass, a held pass, the release (click) pass, then an idle pass.
+        assert_eq!(
+            keep_focus_per_pass(&[
+                (Some(true), true),
+                (None, true),
+                (None, false),
+                (None, false),
+            ]),
+            vec![true, true, true, false]
+        );
+        // Press and release in the same pass.
+        assert_eq!(
+            keep_focus_per_pass(&[(Some(true), false), (None, false)]),
+            vec![true, false]
+        );
+    }
+
+    #[test]
+    fn press_elsewhere_never_keeps_focus() {
+        assert_eq!(
+            keep_focus_per_pass(&[(Some(false), true), (None, true), (None, false)]),
+            vec![false, false, false]
+        );
+        // A new press elsewhere replaces a still-latched overlay press.
+        assert_eq!(
+            keep_focus_per_pass(&[(Some(true), true), (Some(false), true), (None, false)]),
+            vec![true, false, false]
+        );
     }
 }

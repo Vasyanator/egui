@@ -123,7 +123,7 @@ pub struct Memory {
     requested_interrupt_ime: bool,
 
     /// `ManhwaStudio` fork (Android): a focused widget that keeps its focus although this
-    /// pass's press landed outside it, see [`Self::keep_focus_on_press`].
+    /// pass's press or click landed outside it, see [`Self::keep_focus_on_press`].
     #[cfg(target_os = "android")]
     #[cfg_attr(feature = "persistence", serde(skip))]
     pub(crate) touch_keep_focus: Option<Id>,
@@ -1059,10 +1059,11 @@ impl Memory {
         self.has_focus(id)
     }
 
-    /// `ManhwaStudio` fork (Android): `id` keeps keyboard focus although a press of this pass
-    /// lands outside its response (on its own touch selection handles or action bar, which are
-    /// separate widgets on a foreground layer). Must be called before `id`'s response is
-    /// created; valid for the current pass only.
+    /// `ManhwaStudio` fork (Android): `id` keeps keyboard focus although the press or click of
+    /// this pass lands outside its response (on its own touch selection handles or action bar,
+    /// which are separate widgets on a foreground layer). Must be called before `id`'s response
+    /// is created; valid for the current pass only, so the caller repeats it on every pass of
+    /// the press up to its release.
     #[cfg(target_os = "android")]
     pub(crate) fn keep_focus_on_press(&mut self, id: Id) {
         self.touch_keep_focus = Some(id);

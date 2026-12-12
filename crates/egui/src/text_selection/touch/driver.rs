@@ -86,6 +86,10 @@ struct TouchState {
     /// Screen rectangles of the handles' targets and of the bar shown last pass: a press there
     /// keeps the field focused ([`keep_focus_for_overlay_press`]).
     overlay_rects: Vec<Rect>,
+
+    /// The current press began on `overlay_rects` while the field was focused: the field keeps
+    /// its focus until the pass that releases it ([`rules::overlay_press_latch`]).
+    overlay_press: bool,
 }
 
 /// Key of a field's [`TouchState`].
@@ -98,25 +102,38 @@ fn handle_id(field_id: Id, key: HandleRole) -> Id {
     field_id.with(("ms_touch_handle", key == HandleRole::Start))
 }
 
-/// Keeps the field focused when this pass's press lands on its handles or bar (separate widgets
-/// on a foreground layer, which egui would treat as a press elsewhere). Call before the field's
-/// response is created.
+/// Keeps the field focused during every pass of a press that began on its handles or bar
+/// (separate widgets on a foreground layer, which egui would treat as a press elsewhere),
+/// including the release pass: egui's default `SurrenderFocusOn::Clicks` surrenders focus on the
+/// click, and the bar's buttons act on that same pass only while the field is still focused.
+/// Call before the field's response is created.
 pub(crate) fn keep_focus_for_overlay_press(ui: &Ui, field_id: Id) {
-    if !ui.memory(|mem| mem.has_focus(field_id)) {
-        return;
-    }
-    let Some(pressed_at) = ui.input(|i| {
-        i.pointer
-            .any_pressed()
-            .then(|| i.pointer.press_origin())
-            .flatten()
-    }) else {
-        return;
+    let mut state = ui
+        .data(|data| data.get_temp::<TouchState>(state_id(field_id)))
+        .unwrap_or_default();
+    let latched = if ui.memory(|mem| mem.has_focus(field_id)) {
+        let (pressed, press_origin, down) = ui.input(|i| {
+            (
+                i.pointer.any_pressed(),
+                i.pointer.press_origin(),
+                i.pointer.any_down(),
+            )
+        });
+        let new_press = pressed.then(|| {
+            press_origin.is_some_and(|at| state.overlay_rects.iter().any(|rect| rect.contains(at)))
+        });
+        let latch = rules::overlay_press_latch(state.overlay_press, new_press, down);
+        if latch.keep_focus {
+            ui.memory_mut(|mem| mem.keep_focus_on_press(field_id));
+        }
+        latch.latched
+    } else {
+        // An unfocused field has nothing to keep; a stale latch must not outlive the focus.
+        false
     };
-    let on_overlay = ui.data(|data| data.get_temp::<TouchState>(state_id(field_id)))
-        .is_some_and(|state| state.overlay_rects.iter().any(|rect| rect.contains(pressed_at)));
-    if on_overlay {
-        ui.memory_mut(|mem| mem.keep_focus_on_press(field_id));
+    if latched != state.overlay_press {
+        state.overlay_press = latched;
+        ui.data_mut(|data| data.insert_temp(state_id(field_id), state));
     }
 }
 
@@ -463,8 +480,10 @@ fn show_bar(
         return false;
     };
     // Copy / Cut / Paste go through the integration's clipboard (on Android the
-    // `ExternalClipboard` hook) and come back as `Event::Copy` / `Cut` / `Paste`, which the
-    // still-focused field handles next pass with its undo and password rules.
+    // `ExternalClipboard` hook) and come back as `Event::Copy` / `Cut` / `Paste` in a later pass
+    // (eframe queues them for the pass after the next one), which the still-focused field
+    // handles with its undo and password rules. Going `Idle` only hides the overlay: the
+    // selection stays in the cursor until that event uses it.
     match action {
         BarAction::Cut => {
             ctx.send_viewport_cmd(ViewportCommand::RequestCut);
